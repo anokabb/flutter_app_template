@@ -52,6 +52,7 @@ Each feature owns its own infrastructure, models, and presentation layers. Never
 - Call `emit()` immediately on state change; use `Future.microtask(() => emit(...))` only when you need to emit twice in one frame.
 
 ### State pattern
+
 ```dart
 // *_state.dart
 part of 'feature_cubit.dart';
@@ -66,6 +67,7 @@ class FeatureState with _$FeatureState {
 ```
 
 ### Cubit pattern
+
 ```dart
 // feature_cubit.dart
 import 'package:flutter_bloc/flutter_bloc.dart';
@@ -125,6 +127,7 @@ class MyModel with _$MyModel {
 ```
 
 Rules:
+
 - All API field name mismatches use `@JsonKey(name: 'snake_case_key')`.
 - `dynamic` is acceptable for truly polymorphic API fields.
 - Always add `factory MyModel.empty()` for models used as initial cubit state.
@@ -156,8 +159,9 @@ class FeatureRepository {
 ```
 
 Rules:
-- Every repository method returns `Either<SuccessType, APIServerError>` from `fpdart`.
-- Left = success, Right = error (matches fpdart convention used throughout).
+
+- Repository methods return `Future<Either<AppError, T>>` from `fpdart`.
+- `Left(error)` represents failure; `Right(data)` represents success.
 - Always wrap in try/catch and log with `_log.e('[ERROR methodName] ...')`.
 - Instantiate `ApiLocator` via `locator<ApiLocator>()` — never `new ApiLocator()`.
 - Repositories are **not** registered in the locator unless they are shared (e.g., `SupplierRepository`). Scope-local repos are instantiated directly inside cubits.
@@ -280,17 +284,17 @@ context.theme.appTextTheme.subtitle2.copyWith(color: Colors.grey)
 
 Always prefer components from `lib/src/core/components/` over raw Flutter widgets:
 
-| Need | Use |
-|------|-----|
-| Primary / secondary button | `AppButton(label: '...', onPressed: () {})` |
-| Text input | `AppTextFormField(inputType: InputType.email, label: 'Email')` |
-| Bottom sheet / modal | `CustomPopUpView.show(context: context, view: MyPopUpView())` |
-| App bar | `CustomAppBar(title: 'Title')` |
-| Screen layout | `DefaultLayout(title: 'Title', child: ...)` |
-| Success / error toast | `showTopAlert('Message', isError: true)` |
-| Alert dialog | `showAgrimarkAlert('Message', context: context)` |
-| Infinite list | `InfiniteScrollView(...)` |
-| Product card | `ProductCard(...)` |
+| Need                       | Use                                                            |
+| -------------------------- | -------------------------------------------------------------- |
+| Primary / secondary button | `AppButton(label: '...', onPressed: () {})`                    |
+| Text input                 | `AppTextFormField(inputType: InputType.email, label: 'Email')` |
+| Bottom sheet / modal       | `CustomPopUpView.show(context: context, view: MyPopUpView())`  |
+| App bar                    | `CustomAppBar(title: 'Title')`                                 |
+| Screen layout              | `DefaultLayout(title: 'Title', child: ...)`                    |
+| Success / error toast      | `showTopAlert('Message', isError: true)`                       |
+| Alert dialog               | `showAgrimarkAlert('Message', context: context)`               |
+| Infinite list              | `InfiniteScrollView(...)`                                      |
+| Product card               | `ProductCard(...)`                                             |
 
 Pop-up views extend `CustomPopUpView` and `CustomPopUpViewState`:
 
@@ -378,6 +382,7 @@ persistsData    // encrypted — data that survives logout
 ```
 
 Usage:
+
 ```dart
 settingsBox.put('key', value);
 final value = settingsBox.get('key', defaultValue: fallback);
@@ -390,21 +395,21 @@ All Hive boxes are AES-encrypted. Key is stored in `FlutterSecureStorage`.
 
 ## Naming Conventions
 
-| Thing | Convention | Example |
-|-------|-----------|---------|
-| Files | `snake_case.dart` | `cart_repository.dart` |
-| Classes | `PascalCase` | `CartRepository` |
-| Cubits | `FeatureCubit` | `CartCubit` |
-| States | `FeatureState` | `CartState` |
-| Repositories | `FeatureRepository` | `CartRepository` |
-| Models | `FeatureModel` | `CartModel` |
-| Views/screens | `FeatureView` | `CartView` |
-| Widget files | `feature_widget.dart` | `cart_icon_widget.dart` |
-| Route names | `/kebab-case` | `/cart-view` |
-| Private methods | `_camelCase` | `_buildButton()` |
-| Constants | `SCREAMING_SNAKE_CASE` | `API_ROOT`, `ACCOUNT_EXPIRY_TIME` |
-| Enum members | `camelCase` | `ConfigEnvironments.staging` |
-| Private widget classes | `_PascalCase` | `_EmptyCart` |
+| Thing                  | Convention             | Example                           |
+| ---------------------- | ---------------------- | --------------------------------- |
+| Files                  | `snake_case.dart`      | `cart_repository.dart`            |
+| Classes                | `PascalCase`           | `CartRepository`                  |
+| Cubits                 | `FeatureCubit`         | `CartCubit`                       |
+| States                 | `FeatureState`         | `CartState`                       |
+| Repositories           | `FeatureRepository`    | `CartRepository`                  |
+| Models                 | `FeatureModel`         | `CartModel`                       |
+| Views/screens          | `FeatureView`          | `CartView`                        |
+| Widget files           | `feature_widget.dart`  | `cart_icon_widget.dart`           |
+| Route names            | `/kebab-case`          | `/cart-view`                      |
+| Private methods        | `_camelCase`           | `_buildButton()`                  |
+| Constants              | `SCREAMING_SNAKE_CASE` | `API_ROOT`, `ACCOUNT_EXPIRY_TIME` |
+| Enum members           | `camelCase`            | `ConfigEnvironments.staging`      |
+| Private widget classes | `_PascalCase`          | `_EmptyCart`                      |
 
 ---
 
@@ -561,23 +566,23 @@ Environments: `production`, `staging`, `beta`. Loaded from `<env>.env` files via
 
 ## Key Dependencies Reference
 
-| Package | Purpose |
-|---------|---------|
-| `flutter_bloc` | Cubit state management |
-| `freezed` + `freezed_annotation` | Immutable models and union states |
-| `json_serializable` + `json_annotation` | JSON serialization |
-| `get_it` | Dependency injection |
-| `go_router` | Navigation |
-| `fpdart` | Either type for functional error handling |
-| `hive_flutter` | Encrypted local storage |
-| `http` | HTTP requests (via ApiLocator only) |
-| `google_fonts` | Montserrat font |
-| `flutter_svg` | SVG rendering |
-| `cached_network_image` | Network image caching |
-| `flutter_gen` | Type-safe asset access |
-| `logger` | Structured debug logging |
-| `firebase_*` | Analytics, Crashlytics, FCM |
-| `connectivity_plus` + `internet_connection_checker` | Network state |
-| `flutter_secure_storage` | Hive encryption key storage |
-| `tuple` | Tuple2/Tuple3 for multi-return values |
-| `fvm` | Flutter version management — prefix all flutter/dart commands with `fvm` |
+| Package                                             | Purpose                                                                  |
+| --------------------------------------------------- | ------------------------------------------------------------------------ |
+| `flutter_bloc`                                      | Cubit state management                                                   |
+| `freezed` + `freezed_annotation`                    | Immutable models and union states                                        |
+| `json_serializable` + `json_annotation`             | JSON serialization                                                       |
+| `get_it`                                            | Dependency injection                                                     |
+| `go_router`                                         | Navigation                                                               |
+| `fpdart`                                            | Either type for functional error handling                                |
+| `hive_flutter`                                      | Encrypted local storage                                                  |
+| `http`                                              | HTTP requests (via ApiLocator only)                                      |
+| `google_fonts`                                      | Montserrat font                                                          |
+| `flutter_svg`                                       | SVG rendering                                                            |
+| `cached_network_image`                              | Network image caching                                                    |
+| `flutter_gen`                                       | Type-safe asset access                                                   |
+| `logger`                                            | Structured debug logging                                                 |
+| `firebase_*`                                        | Analytics, Crashlytics, FCM                                              |
+| `connectivity_plus` + `internet_connection_checker` | Network state                                                            |
+| `flutter_secure_storage`                            | Hive encryption key storage                                              |
+| `tuple`                                             | Tuple2/Tuple3 for multi-return values                                    |
+| `fvm`                                               | Flutter version management — prefix all flutter/dart commands with `fvm` |
