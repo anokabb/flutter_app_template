@@ -1,156 +1,183 @@
 # Flutter / Dart — Project Rules
 
+Project-specific rules for this template. When a rule and the code disagree, check the code, follow it, and flag the mismatch.
+
 ## Architecture
 
-Use feature-first architecture. Verify actual paths before adding files.
+Feature-first. Verify actual paths before adding files.
 
 ```
 lib/
 ├── main.dart
-├── l10n/                         # ARB sources and localization output configured by l10n.yaml
+├── l10n/                          # ARB sources (see l10n.yaml)
 └── src/
-    ├── app.dart                  # App widget
+    ├── app.dart                   # App widget
     ├── core/
-    │   ├── components/           # Shared layouts, forms, pop-ups and controls
-    │   ├── constants/            # Environment and storage configuration
-    │   ├── extensions/           # Shared Dart and BuildContext extensions
+    │   ├── components/            # Shared UI (buttons, forms, pop-ups, dropdowns, pickers, layouts)
+    │   ├── constants/             # env_config.dart (EnvConfig), hive_config.dart (boxes)
+    │   ├── extensions/            # BuildContext, String, Duration, DateTime, Widget extensions
+    │   ├── gen/                   # flutter_gen assets output — never edit
     │   ├── network/
-    │   │   ├── client/           # Dio factory and interceptors
-    │   │   └── models/           # Shared network errors, including AppError
-    │   ├── routing/              # AppRouter and GoRouter configuration
-    │   └── services/
-    │       ├── locator/          # GetIt registration
-    │       └── theme/            # App theme, colors and text styles
+    │   │   ├── client/            # DioFactory + interceptors (auth, logger, mock logger)
+    │   │   └── models/            # AppError, ApiResponse<T>, ApiMetaResponse
+    │   ├── routing/
+    │   │   ├── app_router.dart    # AppRouter (GoRouter config)
+    │   │   ├── app_shell.dart     # Bottom-nav shell for the StatefulShellRoute
+    │   │   ├── guards/            # AuthGuard (redirect logic, public routes)
+    │   │   └── tabs/              # One StatefulShellBranch per tab (e.g. homeTabBranch)
+    │   ├── services/
+    │   │   ├── locator/           # GetIt registration (locator.dart)
+    │   │   ├── logger/            # getLogger / CustomLogger
+    │   │   ├── notifications/     # Firebase Messaging + local notifications
+    │   │   └── theme/             # AppTheme, AppColors, AppTypography, theme extensions
+    │   └── utils/                 # JsonUtils + JSON converters, validators, permissions
     └── features/<feature>/
         ├── data/
-        │   ├── models/           # Feature data models
-        │   └── repos/            # Repository contracts and implementations
+        │   ├── api/               # Retrofit API interface (XApi)
+        │   ├── models/            # Feature data models
+        │   └── repos/             # Repo contract (XRepo), XRepoImpl, MockXRepo
         └── presentation/
-            ├── cubit/           # Cubit and state
-            └── views/           # Feature screens and widgets, where used
+            ├── cubit/             # Cubit + state
+            └── pages/             # Screens (XPage) and feature widgets
 ```
 
-Keep request/response handling out of views. A feature owns its data and presentation. Don't import another feature's internal files directly; use an intentional interface or shared core code.
+- Keep request/response handling out of pages. A feature owns its data and presentation.
+- Don't import another feature's internal files directly; go through a registered contract, a cubit from the locator, or shared `core/` code.
 
 ---
 
-## State Management — flutter_bloc Cubits
+## Generated Code — read this first
 
-- Every feature uses a **Cubit** (never BLoC with events).
-- State is always a **Freezed union** in a separate `*_state.dart` file, declared as `part of '<cubit>.dart'`.
-- The cubit file declares `part '<cubit>.freezed.dart'` and `part '<state>.dart'`.
-- States carry data (e.g., `CartState.loaded(CartModel cart)`) — not bare enums.
-- Global/singleton cubits are registered as `registerLazySingleton` in `locator.dart`. Scoped/per-screen cubits use `registerFactory`.
-- Access singletons via `locator<XCubit>()` inside views/repos, not through `BlocProvider.of`.
-- Use `BlocBuilder<XCubit, XState>` with an explicit `bloc: cubit` prop (do not rely on inherited BlocProvider unless the cubit is explicitly provided above).
-- Call `emit()` immediately on state change; use `Future.microtask(() => emit(...))` only when you need to emit twice in one frame.
-
-### State pattern
+`build.yaml` writes generated files into a **`gen/` subfolder** next to the source file. Part directives must point there:
 
 ```dart
-// *_state.dart
+part 'gen/user_model.g.dart';
+part 'gen/auth_cubit.freezed.dart';
+```
+
+Never write `part 'user_model.g.dart';` — the build will fail.
+
+- `json_serializable` runs with `field_rename: snake` globally, so `firstName` maps to `first_name` automatically. Only add `@JsonKey(name: ...)` when the API key is **not** the snake_case form of the field name.
+- `generic_argument_factories: true` is on (used by `ApiResponse<T>`).
+- Regenerate after changing models, states, Retrofit APIs or assets:
+
+```bash
+fvm dart run build_runner build --delete-conflicting-outputs
+```
+
+- `flutter_gen_runner` is pinned to `5.13.0+1`. Don't upgrade it: 5.14.0 breaks `build.yaml` parsing.
+- Never edit anything under a `gen/` folder by hand.
+
+---
+
+## State Management — Cubits
+
+- Every feature uses a **Cubit** (never BLoC with events).
+- Feature states are a **Freezed union** in `<feature>_state.dart`, declared `part of '<feature>_cubit.dart'`. The cubit file declares `part '<feature>_state.dart';` and `part 'gen/<feature>_cubit.freezed.dart';`.
+- States carry data (`AuthState.authenticated(UserModel user)`, `AuthState.error(AppError error)`) — not bare enums.
+- Inject repositories through the constructor; the locator wires them up.
+- Expose convenience getters on the cubit when callers need them (`isLoggedIn`, `user`).
+
+```dart
+// feature_state.dart
 part of 'feature_cubit.dart';
 
 @freezed
-class FeatureState with _$FeatureState {
+sealed class FeatureState with _$FeatureState {
   const factory FeatureState.initial() = FeatureStateInitial;
   const factory FeatureState.loading() = FeatureStateLoading;
   const factory FeatureState.loaded(MyModel data) = FeatureStateLoaded;
-  const factory FeatureState.error({required String message}) = FeatureStateError;
+  const factory FeatureState.error(AppError error) = FeatureStateError;
 }
 ```
-
-### Cubit pattern
 
 ```dart
 // feature_cubit.dart
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:freezed_annotation/freezed_annotation.dart';
 
-part 'feature_cubit.freezed.dart';
 part 'feature_state.dart';
+part 'gen/feature_cubit.freezed.dart';
 
 class FeatureCubit extends Cubit<FeatureState> {
-  final FeatureRepository _repository;
-
-  FeatureCubit(this._repository) : super(const FeatureState.initial());
+  FeatureCubit(this._repo) : super(const FeatureState.initial());
+  final FeatureRepo _repo;
 
   Future<void> fetchData() async {
     emit(const FeatureState.loading());
-    final result = await _repository.getData();
-    result.fold(
-      (error) => emit(FeatureState.error(message: error.message)),
+    final result = await _repo.getData();
+    result.match(
+      (error) => emit(FeatureState.error(error)),
       (data) => emit(FeatureState.loaded(data)),
     );
   }
 }
 ```
 
+- Use `sealed class` (unions) or `abstract class` (single constructor) with `@freezed` — it works on the current Freezed 2.x and is required by Freezed 3.
+- Pages read the cubit from the locator and pass it explicitly: `BlocBuilder<XCubit, XState>(bloc: cubit, ...)`.
+- Global cubits (`ThemeCubit`, `LanguageCubit`, `AuthCubit`) are also exposed through `blocProviders` in `locator.dart`.
+
 ---
 
-## Models — Freezed + json_serializable
+## Data Models
 
-Every data model uses `@freezed` + `json_serializable`. Always generate both `.freezed.dart` and `.g.dart`.
+Existing API models are plain `@JsonSerializable()` classes with nullable fields and the lenient converters from `core/utils/json_utils.dart`. Follow `UserModel`:
 
 ```dart
-import 'package:freezed_annotation/freezed_annotation.dart';
+import 'package:flutter_app_template/src/core/utils/json_utils.dart';
+import 'package:json_annotation/json_annotation.dart';
 
-part 'my_model.freezed.dart';
-part 'my_model.g.dart';
+part 'gen/user_model.g.dart';
 
-@freezed
-class MyModel with _$MyModel {
-  const factory MyModel({
-    required int id,
-    @JsonKey(name: 'first_name') required String firstName,
-    String? optionalField,
-  }) = _MyModel;
+@JsonSerializable()
+class UserModel {
+  @StringConverter()
+  final String? id;
+  @StringConverter()
+  final String? firstName;      // ← maps to first_name automatically
+  @JsonKey(defaultValue: [])
+  @ListConverter()
+  final List<UserRole> roles;
+  @DateTimeConverter()
+  final DateTime? createdAt;
 
-  // Custom getters require a private constructor:
-  const MyModel._();
+  const UserModel({this.id, this.firstName, this.roles = const [], this.createdAt});
 
-  factory MyModel.fromJson(Map<String, dynamic> json) => _$MyModelFromJson(json);
-
-  // Static factory for empty/default state:
-  factory MyModel.empty() => const MyModel(id: 0, firstName: '');
-
-  // Computed getters go after the private constructor:
-  String get displayName => '$firstName';
+  factory UserModel.fromJson(Map<String, dynamic> json) => _$UserModelFromJson(json);
+  Map<String, dynamic> toJson() => _$UserModelToJson(this);
 }
 ```
 
-Rules:
-
-- All API field name mismatches use `@JsonKey(name: 'snake_case_key')`.
-- `dynamic` is acceptable for truly polymorphic API fields.
-- Always add `factory MyModel.empty()` for models used as initial cubit state.
-- Never write manual `toJson`/`fromJson` — always use code generation.
-- Run `fvm dart run build_runner build --delete-conflicting-outputs` after changing models.
+- Converters: `StringConverter`, `IntConverter`, `DoubleConverter`, `BoolConverter`, `DateTimeConverter`, `ListConverter`, `Uint8ListConverter`, `IdNamePairConverter`, `IdNamePairListConverter`. Use them for fields the backend may send with an inconsistent type.
+- Use `@freezed` instead when the model needs `copyWith`, value equality or union variants (as `ApiResponse<T>` and `AppError` do).
+- Never hand-write `fromJson`/`toJson` bodies — always generate.
 
 ---
 
-## Infrastructure / Repositories
+## Networking — Dio, Retrofit, Repositories
 
-Put feature repository contracts and implementations in `data/repos/`. For example, `AuthRepo` exposes typed results and `MockAuthRepo` implements the same contract.
+The shared `Dio` is created by `DioFactory.create(baseUrl: EnvConfig.baseUrl, interceptors: [...])` and registered in the locator. Never create another `Dio` per request.
+
+Layering per feature:
+
+1. **API** — `data/api/<feature>_api.dart`: a Retrofit `@RestApi()` interface taking the shared `Dio` (see the commented `AuthApi` for the intended shape). Endpoints return `ApiResponse<T>`.
+2. **Repo contract** — `data/repos/<feature>_repo.dart`: `abstract class XRepo` with methods returning `Future<Either<AppError, T>>`. Use `Unit` for no payload.
+3. **Implementation** — `XRepoImpl` calls the API, unwraps `ApiResponse.data`, and maps failures with `AppError.fromException`.
+4. **Mock** — `MockXRepo implements XRepo` returning canned `right(...)` values.
 
 ```dart
-abstract class FeatureRepository {
-  Future<Either<AppError, MyModel>> getData();
-}
-
-class DioFeatureRepository implements FeatureRepository {
-  DioFeatureRepository(this._dio);
-  final Dio _dio;
+class FeatureRepoImpl implements FeatureRepo {
+  FeatureRepoImpl(this._api);
+  final FeatureApi _api;
 
   @override
   Future<Either<AppError, MyModel>> getData() async {
     try {
-      final response = await _dio.get<Map<String, dynamic>>('/endpoint');
-      final json = response.data;
-      if (json == null) {
-        return left(AppError.unknown());
-      }
-      return right(MyModel.fromJson(json));
+      final response = await _api.getData();
+      final data = response.data;
+      if (data == null) return left(const AppError.unknown());
+      return right(data);
     } catch (error) {
       return left(AppError.fromException(error));
     }
@@ -158,272 +185,101 @@ class DioFeatureRepository implements FeatureRepository {
 }
 ```
 
-- Return `Future<Either<AppError, T>>` from `fpdart`. `Left(error)` is failure and `Right(data)` is success; the lowercase helpers `left()` and `right()` have the same meaning.
-- Parse the response shape defined by the endpoint. The example above assumes a plain JSON object, not a universal `success/data` envelope.
-- Translate request and parsing failures at the repository boundary. Use the existing error mapper and logger where applicable; don't log secrets or user payloads.
-- Inject the shared client or feature API. Register a repository contract in GetIt when it is shared or needs a selectable implementation, as with `AuthRepo`. Keep feature-local dependencies scoped to the feature.
+- `ApiResponse<T>` is the standard envelope: `message`, `data`, `meta`. If an endpoint doesn't use it, parse its actual shape.
+- `Left(error)` is failure, `Right(data)` is success (`left()`/`right()` helpers are the same).
+- Use Dio `FormData`/`MultipartFile` (or Retrofit `@MultiPart`) for uploads.
 
----
+### AppError
 
-## HTTP Client — Dio
+`sealed class AppError` in `core/network/models/app_error.dart`:
 
-The template registers the shared `Dio` client via `DioFactory` in the GetIt locator. Use the existing feature API wrapper if there is one; otherwise inject the registered client. Do not create another client for each request.
+| Variant | When |
+|---|---|
+| `AppError.server(message:, statusCode:, cause:)` | Server returned an error body |
+| `AppError.unauthorized()` | 401 |
+| `AppError.notFound()` | 404 |
+| `AppError.alreadyExists()` | 409 |
+| `AppError.network()` | Connection / timeout failures |
+| `AppError.unknown(cause:)` | Anything else |
 
-```dart
-final dio = locator<Dio>();
-final response = await dio.get<Map<String, dynamic>>(
-  '/endpoint',
-  queryParameters: {'page': 1},
-);
-```
+`AppError.fromException(error)` maps `DioException`s to these. Every variant exposes `message` and `code`.
 
-- Use the configured interceptors for cross-cutting request behavior. Verify that a specific interceptor is installed before assuming auth injection, token refresh, retries or caching.
-- Match request bodies and response parsing to the endpoint. Use typed models and `AppError.fromException` or the applicable error variant. Don't expose raw server responses to the UI.
-- Use Dio `FormData` and `MultipartFile` when a feature needs multipart uploads.
+### Interceptors
+
+- `LoggerInterceptor` (real) or `MockLoggerInterceptor` (mock mode) is always installed.
+- `AuthInterceptor` adds `Authorization: Bearer <token>` but is **currently commented out** in `locator.dart`. There is no token refresh or retry interceptor — don't assume one.
+
+### Mock mode
+
+`isMockTesting` in `locator.dart` (`kDebugMode && true`) registers `MockAuthRepo` instead of the real repo. `AuthRepoImpl` and `AuthApi` are not implemented yet. When adding a feature, provide both a real and a mock repo and switch on this flag.
 
 ---
 
 ## Dependency Injection — GetIt
 
-```dart
-// Registration (locator.dart only)
-locator.registerLazySingleton<MyCubit>(() => MyCubit());
-locator.registerFactory<MyScreenCubit>(() => MyScreenCubit());
+All registrations live in `lib/src/core/services/locator/locator.dart`, in this order: Dio → APIs → Repositories → Cubits.
 
-// Access anywhere
-locator<MyCubit>().someMethod();
+```dart
+locator.registerLazySingleton<FeatureApi>(() => FeatureApi(locator<Dio>()));
+locator.registerLazySingleton<FeatureRepo>(
+  () => isMockTesting ? MockFeatureRepo() : FeatureRepoImpl(locator<FeatureApi>()),
+);
+locator.registerLazySingleton<FeatureCubit>(() => FeatureCubit(locator<FeatureRepo>()));
+locator.registerFactory<DetailCubit>(() => DetailCubit(locator<FeatureRepo>()));
 ```
 
-- All registrations live in `lib/src/core/services/locator/locator.dart` — never register elsewhere.
-- `registerLazySingleton` for cubits/services that outlive a single screen.
-- `registerFactory` for cubits that should be fresh per navigation push.
-- Follow the authentication lifecycle already implemented in the app. Add a GetIt scope only when a feature genuinely needs one.
+- `registerLazySingleton` for cubits/services that outlive a screen; `registerFactory` for per-screen cubits.
+- Register repos by their contract type so mocks can be swapped in.
+- `onLoggedIn(GetIt)` is a hook for post-login fetches; it only logs today. Add a GetIt scope only when a feature needs one.
 
 ---
 
 ## Navigation — GoRouter
 
+- Every routable page declares `static const String routeName = '/kebab-case';`.
+- `AppRouter.createRouter()` in `core/routing/app_router.dart` builds the router:
+  - `_statefulShellRoute()` — tabbed pages. Each tab is a `StatefulShellBranch` in `core/routing/tabs/` (e.g. `homeTabBranch`, using `CupertinoPage`). Add a tab by adding a branch file and listing it in `branches`.
+  - `_authenticationRoutes()` — auth pages (`MaterialPage` with `state.pageKey`).
+  - `_otherRoutes()` — everything else.
+- `AuthGuard.redirect` handles auth. Unauthenticated users are sent to login except for routes in `AuthGuard.publicRoutes`; add new public pages there.
+- `rootNavigatorKey` is the root navigator (used by pop-ups when no context is given).
+
 ```dart
-// Route constant on the view class itself
-class MyView extends StatefulWidget {
-  static const routeName = '/my-view';
-  // ...
-}
-
-// Navigate
-context.go(MyView.routeName);
-context.push(MyView.routeName);
-context.pop();
-
-// With query params
-context.push('${MyView.routeName}?id=$id');
-// Read:  state.uri.queryParameters['id']
-
-// With extra (typed objects)
-context.push(MyView.routeName, extra: myObject);
-// Read:  state.extra as MyObject
+context.go(HomePage.routeName);
+context.push(ForgotPasswordPage.routeName);
+context.push(OtpVerificationPage.routeName, extra: email); // read: state.extra as String
+context.push('${ProductPage.routeName}?id=$id');            // read: state.uri.queryParameters['id']
 ```
 
-- Every routable screen declares `static const routeName = '/route-name'`.
-- Route definitions live in `lib/src/core/routing/app_router.dart` (`AppRouter`) and its route helpers.
-- Follow existing navigation nesting and transitions. Use a shell route only when the feature shares a persistent navigation shell.
-- Prefer query params for primitives; prefer `extra` for typed objects passed between screens.
+Prefer query params for primitives and `extra` for typed objects.
 
 ---
 
-## Theming & Styling
-
-Access theme via extensions — never call `Theme.of(context)` raw:
+## Pages
 
 ```dart
-// Colors
-context.theme.appColors.primary
-context.theme.appColors.secondary
-context.theme.appColors.background
-context.theme.appColors.onPrimary
-context.theme.appColors.borderColor
-
-// Typography — use these, not Theme.of(context).textTheme.*
-context.theme.appTextTheme.h1      // 96px bold
-context.theme.appTextTheme.h5      // 24px bold
-context.theme.appTextTheme.subtitle1  // 16px w800
-context.theme.appTextTheme.subtitle2  // 14px w800
-context.theme.appTextTheme.subtitle3  // 12px w800
-context.theme.appTextTheme.body1   // 16px normal
-context.theme.appTextTheme.body2   // 14px normal
-context.theme.appTextTheme.body3   // 12px normal
-
-// Override color or weight inline
-context.theme.appTextTheme.subtitle2.copyWith(color: Colors.grey)
-```
-
-- Use the font configured by the shared theme; do not hardcode a family in feature widgets.
-- Never hardcode colors — use `AppColors.*` static constants or `context.theme.appColors.*`.
-- Theme extensions (`AppColorsExtension`, `SimpleAppTextThemeExtension`) implement full `copyWith` and `lerp`.
-
----
-
-## Shared UI Components
-
-Always prefer components from `lib/src/core/components/` over raw Flutter widgets:
-
-| Need                       | Use                                                            |
-| -------------------------- | -------------------------------------------------------------- |
-| Primary / secondary button | `AppButton(label: '...', onPressed: () {})`                    |
-| Text input                 | `AppTextFormField(inputType: InputType.email, label: 'Email')` |
-| Bottom sheet / modal       | `CustomPopUpView.show(context: context, view: MyPopUpView())`  |
-| App bar                    | `CustomAppBar(title: 'Title')`                                 |
-| Screen layout              | `DefaultLayout(title: 'Title', child: ...)`                    |
-| Success / error toast      | `showTopAlert('Message', isError: true)`                       |
-| Alert dialog               | Use the existing shared dialog or alert component.             |
-| Infinite list              | `InfiniteScrollView(...)`                                      |
-| Product card               | `ProductCard(...)`                                             |
-
-Pop-up views extend `CustomPopUpView` and `CustomPopUpViewState`:
-
-```dart
-class MyPopUpView extends CustomPopUpView {
-  const MyPopUpView({super.key});
+class FeaturePage extends StatefulWidget {
+  static const String routeName = '/feature';
+  const FeaturePage({super.key});
 
   @override
-  State<MyPopUpView> createState() => _MyPopUpViewState();
+  State<FeaturePage> createState() => _FeaturePageState();
 }
 
-class _MyPopUpViewState extends CustomPopUpViewState<MyPopUpView> {
-  @override
-  Widget buildContent(BuildContext context) {
-    return Column(children: [...]);
-  }
-}
-```
-
----
-
-## BuildContext Extensions
-
-```dart
-context.localization.someKey   // AppLocalizations — use for all user-facing strings
-context.height                 // MediaQuery height
-context.width                  // MediaQuery width
-context.showSnackBar('msg')    // Bottom snackbar
-context.showCustomDatePicker(...)  // Bottom date picker
-```
-
----
-
-## String / Data Extensions
-
-```dart
-someString.ucFirst()           // "hello_world" → "Hello world"
-someString.formatStatus()      // Capitalises each word
-someNullableString.isNullOrEmpty  // true if null, 'null', or blank
-
-someDouble.formatPrice()       // "1,234.56"
-someDouble.formatCurrency()    // "1,234.56" (nullable-safe)
-
-someDateTime.formatDate()      // "2024-01-31"
-someDateTime.formatNoticeDate()  // "Jan 31st 2024"
-someDateTime.formatNotificationDate()  // relative "2h ago" / "Yesterday"
-```
-
----
-
-## Logging
-
-```dart
-class MyClass {
-  final _log = getLogger('MyClass');  // always name-match the class
-
-  void someMethod() {
-    _log.i('Info message');
-    _log.w('Warning message');
-    _log.e('[ERROR someMethod] ${e.toString()}');
-  }
-}
-
-// Use the configured HTTP interceptor for diagnostics instead of logging raw payloads.
-```
-
-- `getLogger` uses `CustomLogger` which is silenced in release builds automatically.
-- Prefix error logs with `[ERROR methodName]` for searchability.
-- Never use `print()` — always use `_log` or `dart:developer`'s `log()`.
-
----
-
-## Local Storage — Hive
-
-Pre-defined boxes (never create new boxes without updating `hive_config.dart`):
-
-```dart
-userBox         // encrypted — user data, tokens
-cacheBox        // encrypted — HTTP response cache
-settingsBox     // encrypted — app settings, biometrics, pin
-devBox          // encrypted — environment, expiry override
-localizationBox // encrypted — language preference
-persistsData    // encrypted — data that survives logout
-```
-
-Usage:
-
-```dart
-settingsBox.put('key', value);
-final value = settingsBox.get('key', defaultValue: fallback);
-settingsBox.delete('key');
-```
-
-All Hive boxes are AES-encrypted. Key is stored in `FlutterSecureStorage`.
-
----
-
-## Naming Conventions
-
-| Thing                  | Convention             | Example                           |
-| ---------------------- | ---------------------- | --------------------------------- |
-| Files                  | `snake_case.dart`      | `cart_repository.dart`            |
-| Classes                | `PascalCase`           | `CartRepository`                  |
-| Cubits                 | `FeatureCubit`         | `CartCubit`                       |
-| States                 | `FeatureState`         | `CartState`                       |
-| Repositories           | `FeatureRepository`    | `CartRepository`                  |
-| Models                 | `FeatureModel`         | `CartModel`                       |
-| Views/screens          | `FeatureView`          | `CartView`                        |
-| Widget files           | `feature_widget.dart`  | `cart_icon_widget.dart`           |
-| Route names            | `/kebab-case`          | `/cart-view`                      |
-| Private methods        | `_camelCase`           | `_buildButton()`                  |
-| Constants              | `SCREAMING_SNAKE_CASE` | `API_ROOT`, `ACCOUNT_EXPIRY_TIME` |
-| Enum members           | `camelCase`            | `ConfigEnvironments.staging`      |
-| Private widget classes | `_PascalCase`          | `_EmptyCart`                      |
-
----
-
-## Views / Screens
-
-```dart
-class MyView extends StatefulWidget {
-  static const routeName = '/my-view';
-  final String someParam;
-
-  const MyView({super.key, required this.someParam});
-
-  @override
-  State<MyView> createState() => _MyViewState();
-}
-
-class _MyViewState extends State<MyView> {
-  final cubit = locator<MyCubit>();  // get cubit from locator
+class _FeaturePageState extends State<FeaturePage> {
+  final cubit = locator<FeatureCubit>();
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      backgroundColor: context.theme.appColors.background,
-      body: BlocBuilder<MyCubit, MyState>(
+    return DefaultLayout(
+      title: context.localization.feature,
+      child: BlocBuilder<FeatureCubit, FeatureState>(
         bloc: cubit,
-        builder: (context, state) {
-          return state.when(
-            initial: () => const SizedBox(),
-            loading: () => const Center(child: CircularProgressIndicator()),
-            loaded: (data) => _buildContent(data),
-            error: (msg) => Center(child: Text(msg)),
-          );
+        builder: (context, state) => switch (state) {
+          FeatureStateLoading() => const Center(child: CircularProgressIndicator()),
+          FeatureStateLoaded(:final data) => _Content(data: data),
+          FeatureStateError(:final error) => EmptyData(message: error.message),
+          _ => const SizedBox.shrink(),
         },
       ),
     );
@@ -431,127 +287,179 @@ class _MyViewState extends State<MyView> {
 }
 ```
 
-- Prefer `StatefulWidget` for screens that own local UI state.
-- Use `StatelessWidget` for pure display widgets with no local state.
-- Extract private widget classes (e.g., `class _EmptyCart extends StatelessWidget`) instead of long inline builders.
-- Always wrap the root `Scaffold` body with the relevant `BlocBuilder`.
-- Avoid `setState` inside `BlocBuilder` — lift local state to fields on the `State` class.
+- `StatefulWidget` for pages with local UI state; `StatelessWidget` for pure display.
+- Extract private widget classes (`_Content`) instead of long inline builders.
+- Don't call `setState` inside a `BlocBuilder`; keep local state in fields on the `State`.
 
 ---
 
-## Auth Guard Pattern
+## Shared UI Components
 
-- Use the authentication flow and route guards already present in the application. Keep auth decisions in the router or relevant state layer rather than duplicating them in widgets.
-- Guard restricted actions. Let guest flows stay accessible where the product allows it. Treat the current user as nullable and handle auth transitions explicitly.
+Prefer these from `lib/src/core/components/` over raw widgets:
 
----
+| Need | Use |
+|---|---|
+| Screen scaffold with app bar | `DefaultLayout(title:, child:, actions:, leading:, onBackPressed:)` |
+| Primary/secondary button | `AppButton(label:, onPressed:)` |
+| Icon button | `AppIconButton(icon:, onPressed:)`, `OutlinedIcon(icon:, onPressed:)` |
+| Checkbox | `AppCheckBox(value:, onTap:, label:)` |
+| Text input | `AppTextFormField(inputType: InputType.email, label:)` — types: `email, password, phone, number, text, postalCode, price` |
+| Dropdown | `AppDropdownButton(entries:)` / `AppDropdownMenu(entries:)` with `DropdownModel(id:, title:)` |
+| Image picker | `AppImagePicker(onImagePicked:)` or `AppImagePicker.showPopUp(context:)` |
+| Bottom sheet | `CustomPopUpView.show(context:, view: MyPopUpView())` |
+| Dialog | `CustomDialogPopUpView.show(...)`, `AppPopUp(title:, description:, onConfirm:)` |
+| Infinite list/grid | `InfiniteScrollView(itemCount:, itemBuilder:, hasNext:, onLoadMore:)` |
+| Empty state | `EmptyData(message:)` |
+| Loading skeleton | `ShimmerLoadingAnimation(isLoading:, child:)` |
+| Collapsible card | `ExpandableOutlinedCard(title:, child:)` |
+| LTR/RTL variants | `RTLWrapper(child:, rtlChild:)` |
+| Toast | `showTopAlert('msg', isError: true)` / `showTopError('msg')` |
+| Snackbar | `context.showSnackBar('msg', isError: true)` |
 
-## Error Handling
-
-- Repository: turn network or parsing failures into `Left(AppError)`. Return `Right(data)` only after parsing a valid response.
-- Cubit: call `result.fold(onError, onSuccess)` with the failure handler first. Emit a user-facing error state or use existing feedback components.
-- Show meaningful, localized messages for recoverable failures. Don't show raw exceptions or stack traces to the user.
-- Verify the application's current interceptors before assuming automatic token refresh, retries or fallback server messages.
-
----
-
-## Code Generation
-
-After editing any `@freezed` model or adding `@JsonSerializable`:
-
-```bash
-fvm dart run build_runner build --delete-conflicting-outputs
-```
-
-After changing assets:
-
-```bash
-fvm dart run build_runner build --delete-conflicting-outputs
-```
-
-Never manually edit `.freezed.dart` or `.g.dart` files.
+Bottom-sheet views extend `CustomPopUpView` / `CustomPopUpViewState` and implement `buildContent(BuildContext)`.
 
 ---
 
-## Assets
+## Theming
 
-Use generated `Assets` class — never hardcode paths:
+Use the `BuildContext` theme extensions (defined in `app_theme.dart`):
 
 ```dart
-// Images
-Assets.images.authBackground2.image(fit: BoxFit.cover)
-
-// SVG
-SvgPicture.asset(Assets.svg.store, width: 24)
-
-// GIF
-Assets.gif.logoAnimation.image(width: context.width * 0.4)
+context.appColors.primary        // also context.theme.appColors.*
+context.appTextTheme.title1      // also context.theme.appTextTheme.*
+context.appTextTheme.body2.copyWith(color: context.appColors.lightTextColor)
 ```
+
+- **Typography:** `title1`–`title5` (26/24/22/20/18, bold), `subtitle1`–`subtitle3` (16/14/12, bold), `body1`–`body3` (16/14/12, normal), plus `subtitle*Light` and `body*Light` variants.
+- **Colors:** `primary`, `onPrimary`, `secondary`, `onSecondary`, `error`, `onError`, `background`, `onBackground`, `secondaryBackground`, `surface`, `onSurface`, `borderColor`, `textColor`, `lightTextColor`. Static palette in `AppColors`.
+- Font is chosen per language (`AppTheme.getFontFamily`: Inter, or IBM Plex Sans Arabic for Arabic). Never hardcode a font family or a color in feature widgets.
+- `context.isDarkMode` reads `ThemeCubit`.
+
+---
+
+## Extensions
+
+```dart
+// BuildContext
+context.localization.someKey
+context.width / context.height
+context.showSnackBar('msg', isError: false)
+context.isDarkMode
+
+// String
+'hello'.capitalizeFirst            // "Hello"
+'hello world'.capitalizeFirstEachWord
+'a b'.removeAllWhitespace
+'/a/b/c'.lastPathSegment           // "c"
+
+// Duration
+duration.toHHMMSS                  // "01:02:03"
+duration.toFormattedTime           // "1h 2m"
+
+// DateTime
+date.toMMDD                        // "01/31"
+date.toWeekday                     // "Mon"
+date.toDateOnly
+
+// Widget (picks the RTL value when the language is Arabic)
+widget.paddingDirectional(ltr: EdgeInsets.only(left: 16), rtl: EdgeInsets.only(right: 16))
+widget.alignDirectional(ltr: Alignment.centerLeft, rtl: Alignment.centerRight)
+```
+
+Date-range presets: `DateSelectionType` + `getDateRange` in `period_extension.dart`. Add new helpers to the matching extension file rather than writing local utilities.
+
+---
+
+## Logging
+
+```dart
+final _log = getLogger('ClassName');   // name-match the class
+_log.i('Info');
+_log.w('Warning');
+_log.e('[ERROR methodName] $error');
+```
+
+- `getLogger` output is suppressed outside debug builds. `logResponse(json, name:)` dumps a payload in debug only.
+- Never use `print()`. `dart:developer`'s `log()` is acceptable for quick traces (existing cubits use it).
+- Don't log tokens, passwords or full user payloads.
+
+---
+
+## Local Storage — Hive
+
+Boxes are opened (AES-encrypted, key in `FlutterSecureStorage`) in `core/constants/hive_config.dart`:
+
+| Box name | Variable | Holds |
+|---|---|---|
+| `user` | `userBox` | User data, tokens |
+| `cache` | `cacheBox` | Cached responses |
+| `settings` | `settingsBox` | App settings |
+| `dev` | `devBox` | Environment, dev flags |
+| `localization` | — (`Hive.box('localization')`) | Language preference |
+| `persistsData` | `persistsData` | Data that survives logout |
+
+```dart
+settingsBox.put('key', value);
+final value = settingsBox.get('key', defaultValue: fallback);
+```
+
+Add new boxes only in `hive_config.dart` (open it there and expose a variable).
 
 ---
 
 ## Localization
 
-All user-facing strings go through `AppLocalizations`:
-
-```dart
-context.localization.myCart
-context.localization.shop
-context.localization.yourShoppingCartIsEmpty
-```
-
-ARB files are in `lib/l10n/`. `l10n.yaml` sets the source directory and output name `app_localizations.dart`. After editing an ARB file, run `fvm flutter gen-l10n`; don't edit the generated Dart by hand.
-
-Never hardcode English strings in the UI — always add to the ARB file and use `context.localization.*`.
-
----
-
-## Firebase / Analytics
-
-```dart
-final _analyticsService = locator<AnalyticsService>();
-
-_analyticsService.logEvent('Event_Name');
-_analyticsService.logLogin(method: 'email');
-_analyticsService.logSignUp(email: email);
-_analyticsService.logAddToCart(sku: sku, quantity: qty);
-_analyticsService.logViewCart(cart: cart);
-```
-
-- Use `AnalyticsService` wrapper — never call `FirebaseAnalytics.instance` directly in feature code.
-- Follow the checked-in Crashlytics configuration rather than assuming it is active in a given build.
+- ARB files live in `lib/l10n/` (template `app_en.arb`). After editing, run `fvm flutter gen-l10n`; don't edit generated Dart.
+- All user-facing strings use `context.localization.key`. Never hardcode UI text.
+- `AppError.message` strings are English fallbacks; map them to localized text before showing them.
 
 ---
 
 ## Environment Config
 
-Use `EnvConfig` in `lib/src/core/constants/env_config.dart` for runtime settings. For example, use `EnvConfig.baseUrl` rather than hardcoding an API host. Keep environment values in the configured dotenv files and don't commit credentials or production secrets. Keep test login settings debug-only.
+`EnvConfig` (`core/constants/env_config.dart`) loads dotenv files:
+
+- `EnvConfig.baseUrl` — API host. Never hardcode hosts.
+- `EnvConfig.currentEnv`, `EnvConfig.showEnvBanner` — stored in `devBox`, switchable from the dev-mode page.
+- `EnvConfig.TEST_EMAIL`, `TEST_PASSWORD`, `TEST_PHONE_NUMBER`, `TEST_OTP` — return `''` outside debug.
+
+Don't commit credentials or production secrets.
 
 ---
 
-## Key Dependencies Reference
+## Firebase
 
-| Package                                             | Purpose                                                                  |
-| --------------------------------------------------- | ------------------------------------------------------------------------ |
-| `flutter_bloc`                                      | Cubit state management                                                   |
-| `freezed` + `freezed_annotation`                    | Immutable models and union states                                        |
-| `json_serializable` + `json_annotation`             | JSON serialization                                                       |
-| `get_it`                                            | Dependency injection                                                     |
-| `go_router`                                         | Navigation                                                               |
-| `fpdart`                                            | Either type for functional error handling                                |
-| `hive_flutter`                                      | Encrypted local storage                                                  |
-| `dio`                                               | Shared HTTP client, configured through `DioFactory`                      |
-| `google_fonts`                                      | Fonts used by the app theme                                              |
-| `flutter_svg`                                       | SVG rendering                                                            |
-| `cached_network_image`                              | Network image caching                                                    |
-| `flutter_gen`                                       | Type-safe asset access                                                   |
-| `logger`                                            | Structured debug logging                                                 |
-| `firebase_*`                                        | Analytics, Crashlytics, FCM                                              |
-| `connectivity_plus` + `internet_connection_checker` | Network state                                                            |
-| `flutter_secure_storage`                            | Hive encryption key storage                                              |
-| `tuple`                                             | Tuple2/Tuple3 for multi-return values                                    |
-| `fvm`                                               | Flutter version management — prefix all flutter/dart commands with `fvm` |
+Only `firebase_core` and `firebase_messaging` are installed. Push notifications go through `core/services/notifications/notification_service.dart`. There is no analytics or Crashlytics setup; add a wrapper service in `core/services/` first if a feature needs them, rather than calling Firebase directly from features.
+
+---
+
+## Naming
+
+| Thing | Convention | Example |
+|---|---|---|
+| Files | `snake_case.dart` | `auth_repo.dart` |
+| Cubit / State | `FeatureCubit` / `FeatureState` | `AuthCubit` / `AuthState` |
+| Repo contract / impl / mock | `FeatureRepo` / `FeatureRepoImpl` / `MockFeatureRepo` | `AuthRepo` |
+| Retrofit API | `FeatureApi` | `AuthApi` |
+| Models | `XModel` or `XResponse` | `UserModel`, `LoginResponse` |
+| Screens | `FeaturePage` in `pages/` | `LoginPage` |
+| Routes | `/kebab-case` | `/forgot-password` |
+| Private widgets / methods | `_PascalCase` / `_camelCase` | `_Content`, `_buildHeader()` |
+| Constants | `SCREAMING_SNAKE_CASE` | `APP_NAME` |
+
+---
+
+## Key Dependencies
+
+`flutter_bloc` · `freezed` (2.x) · `json_serializable` · `get_it` · `go_router` · `fpdart` · `dio` + `retrofit` · `hive_flutter` · `flutter_secure_storage` · `flutter_dotenv` · `google_fonts` · `flutter_svg` · `cached_network_image` · `shimmer` · `image_picker` · `permission_handler` · `intl` · `logger` · `firebase_core` + `firebase_messaging` · `connectivity_plus` + `internet_connection_checker` · `flutter_gen` (pinned).
+
+Use `fvm` for every Flutter/Dart command (version in `.fvmrc`).
+
+---
 
 ## Checks before submitting changes
 
-Use the Flutter version pinned in `.fvmrc`. Format touched Dart files, run `fvm flutter analyze`, and run the relevant `fvm flutter test` checks. Add focused tests for changed data mapping, Cubit transitions, or important user-facing behavior. Report checks that couldn't be run.
+- Format touched Dart files and run `fvm flutter analyze`.
+- Run `build_runner` if you touched anything with a `part 'gen/...'` directive, and commit the generated files.
+- The project has no `test/` folder yet. When adding the first tests, add `bloc_test` and `mocktail` as dev dependencies, put tests under `test/` mirroring `lib/`, and test against the mock repos. Once tests exist, run `fvm flutter test` and add focused tests for changed parsing, cubit transitions or important behavior.
+- Report any check you couldn't run.

@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:developer';
 import 'dart:typed_data';
 
 import 'package:freezed_annotation/freezed_annotation.dart';
@@ -105,7 +106,7 @@ class JsonUtils {
       base64String = base64String.replaceAll("b'", "").replaceAll("'", "");
       return base64Decode(base64String);
     } catch (e) {
-      print('Error decoding base64: $e');
+      log('Error decoding base64: $e', name: 'JsonUtils');
       return null;
     }
   }
@@ -116,7 +117,7 @@ class JsonUtils {
     try {
       return base64Encode(value);
     } catch (e) {
-      print('Error encoding base64: $e');
+      log('Error encoding base64: $e', name: 'JsonUtils');
       return null;
     }
   }
